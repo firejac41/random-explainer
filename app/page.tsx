@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 
 // ─── LCG seeded PRNG ───────────────────────────────────────────
 function makeLCG(seed: number) {
@@ -20,7 +20,6 @@ export default function Home() {
     <main className="min-h-screen bg-[#0f0f13] text-[#e8e8f0] font-sans">
       <h1 className="sr-only">컴퓨터의 랜덤 — 인터랙티브 설명서</h1>
 
-      {/* Tabs */}
       <nav className="flex border-b-2 border-[#2a2a3a] bg-[#12121a] px-4 gap-1">
         {(["🎭 진짜 vs 가짜 랜덤", "🌱 씨앗(Seed) 실험", "📊 분포 실험"] as const).map(
           (label, i) => (
@@ -48,23 +47,54 @@ export default function Home() {
   );
 }
 
+// ─── 슬롯머신 숫자 훅 ─────────────────────────────────────────
+function useSlotNumber(target: number | null, duration = 600) {
+  const [display, setDisplay] = useState<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (target === null) { setDisplay(null); return; }
+    const start = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - start;
+      if (elapsed < duration - 80) {
+        setDisplay(Math.floor(Math.random() * 10000));
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        setDisplay(target);
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [target, duration]);
+
+  return display;
+}
+
 // ══════════════════════════════════════════════════════════════
 // PANEL 1 — 진짜 vs 가짜
 // ══════════════════════════════════════════════════════════════
 function PanelTrueVsFake() {
-  const [pseudoNum, setPseudoNum] = useState<number | null>(null);
-  const [trueNum, setTrueNum] = useState<number | null>(null);
+  const [pseudoTarget, setPseudoTarget] = useState<number | null>(null);
+  const [trueTarget, setTrueTarget] = useState<number | null>(null);
   const [showTrick, setShowTrick] = useState(false);
+  const [rolling, setRolling] = useState(false);
+
+  const pseudoDisplay = useSlotNumber(pseudoTarget);
+  const trueDisplay = useSlotNumber(trueTarget);
 
   function genBoth() {
-    setPseudoNum(Math.floor(Math.random() * 10000));
+    if (rolling) return;
+    setRolling(true);
+    setPseudoTarget(Math.floor(Math.random() * 10000));
     try {
       const arr = new Uint32Array(1);
       crypto.getRandomValues(arr);
-      setTrueNum(arr[0] % 10000);
+      setTrueTarget(arr[0] % 10000);
     } catch {
-      setTrueNum(Math.floor(Math.random() * 10000));
+      setTrueTarget(Math.floor(Math.random() * 10000));
     }
+    setTimeout(() => setRolling(false), 700);
   }
 
   return (
@@ -83,7 +113,12 @@ function PanelTrueVsFake() {
           <div className="text-[#f59e0b] text-[11px] uppercase tracking-widest mb-2">
             ⚙️ 유사 난수 (Pseudo-random)
           </div>
-          <div className="text-4xl font-bold font-mono my-3">{pseudoNum ?? "?"}</div>
+          <div
+            className="text-4xl font-bold font-mono my-3 transition-all"
+            style={{ color: rolling ? "#f59e0b88" : "#e8e8f0" }}
+          >
+            {pseudoDisplay ?? "?"}
+          </div>
           <div className="text-[#777] text-[11px] leading-relaxed">
             수학 공식으로 만든 랜덤<br />사실 <b>예측 가능</b>해요
           </div>
@@ -92,7 +127,12 @@ function PanelTrueVsFake() {
           <div className="text-[#34d399] text-[11px] uppercase tracking-widest mb-2">
             🎲 진짜 난수 (True random)
           </div>
-          <div className="text-4xl font-bold font-mono my-3">{trueNum ?? "?"}</div>
+          <div
+            className="text-4xl font-bold font-mono my-3 transition-all"
+            style={{ color: rolling ? "#34d39988" : "#e8e8f0" }}
+          >
+            {trueDisplay ?? "?"}
+          </div>
           <div className="text-[#777] text-[11px] leading-relaxed">
             물리적 노이즈에서 추출<br />(마우스 움직임, 전기 잡음 등)
           </div>
@@ -100,7 +140,9 @@ function PanelTrueVsFake() {
       </div>
 
       <div className="flex gap-2 flex-wrap">
-        <Btn onClick={genBoth}>🎰 둘 다 생성해보기</Btn>
+        <Btn onClick={genBoth} disabled={rolling}>
+          {rolling ? "🎰 굴리는 중..." : "🎰 둘 다 생성해보기"}
+        </Btn>
         <Btn secondary onClick={() => setShowTrick((v) => !v)}>🔍 속임수 보기</Btn>
       </div>
 
@@ -139,7 +181,12 @@ function PanelTrueVsFake() {
 function PanelSeed() {
   const [seedVal, setSeedVal] = useState(42);
   const [mainNums, setMainNums] = useState<number[]>([]);
+  // visibleMain: 현재 보여주는 칩 개수 (stagger용)
+  const [visibleMain, setVisibleMain] = useState(0);
   const [repeatNums, setRepeatNums] = useState<number[]>([]);
+  const [visibleRepeat, setVisibleRepeat] = useState(0);
+  // matchedIdx: 매칭 체크 완료된 인덱스들
+  const [matchedIdx, setMatchedIdx] = useState<Set<number>>(new Set());
   const [repeatMsg, setRepeatMsg] = useState("");
 
   function genFromSeed(seed: number) {
@@ -147,22 +194,47 @@ function PanelSeed() {
     return Array.from({ length: 10 }, () => Math.floor(rng() * 1000));
   }
 
+  function revealChips(total: number, setter: (n: number) => void, delay = 60) {
+    setter(0);
+    for (let i = 1; i <= total; i++) {
+      setTimeout(() => setter(i), i * delay);
+    }
+  }
+
   function handleGen() {
-    setMainNums(genFromSeed(seedVal));
+    const nums = genFromSeed(seedVal);
+    setMainNums(nums);
+    setRepeatNums([]);
+    setMatchedIdx(new Set());
+    setRepeatMsg("");
+    revealChips(nums.length, setVisibleMain);
   }
 
   function handleRandomSeed() {
     const s = Math.floor(Math.random() * 9999999);
     setSeedVal(s);
-    setMainNums(genFromSeed(s));
+    const nums = genFromSeed(s);
+    setMainNums(nums);
+    setRepeatNums([]);
+    setMatchedIdx(new Set());
+    setRepeatMsg("");
+    revealChips(nums.length, setVisibleMain);
   }
 
   function proveRepeat() {
-    setSeedVal(42);
-    setMainNums(genFromSeed(42));
-    setRepeatNums(genFromSeed(42));
+    const nums = genFromSeed(seedVal);
+    setRepeatNums(nums);
+    setMatchedIdx(new Set());
     setRepeatMsg("");
-    setTimeout(() => setRepeatMsg("← 씨앗 42 결과와 완전히 같죠?"), 600);
+    // stagger reveal
+    revealChips(nums.length, setVisibleRepeat, 80);
+    // 그 다음 매칭 체크 하이라이트
+    nums.forEach((_, i) => {
+      setTimeout(() => {
+        setMatchedIdx((prev) => new Set([...prev, i]));
+      }, (i + 1) * 80 + 300);
+    });
+    setTimeout(() => setRepeatMsg("← 위 숫자들이랑 완전히 같죠?"), nums.length * 80 + 600);
   }
 
   return (
@@ -188,19 +260,27 @@ function PanelSeed() {
           <Btn onClick={handleGen}>생성 (10개)</Btn>
           <Btn secondary onClick={handleRandomSeed}>🎲 씨앗 랜덤</Btn>
         </div>
-        <NumChips nums={mainNums} />
+        <StaggerChips nums={mainNums} visible={visibleMain} color="#a78bfa" />
       </div>
 
       <div className="bg-[#1a1a2a] border border-[#2a2a40] rounded-xl p-5 space-y-3">
         <p className="text-sm text-[#aaa]">
-          씨앗 42를 다시 넣으면 →{" "}
+          위에서 생성한 씨앗{" "}
+          <span className="text-[#a78bfa] font-semibold">{seedVal}</span> 으로 다시 돌리면 →{" "}
           <span className="text-[#a78bfa] font-semibold">완전히 같은 결과!</span>
         </p>
         <div className="flex gap-3 items-center flex-wrap">
-          <Btn warn onClick={proveRepeat}>🔁 씨앗 42로 고정 재현</Btn>
-          <span className="text-[#777] text-xs">{repeatMsg}</span>
+          <Btn warn onClick={proveRepeat} disabled={mainNums.length === 0}>
+            🔁 같은 씨앗으로 재현하기
+          </Btn>
+          <span className="text-[#34d399] text-xs font-semibold">{repeatMsg}</span>
         </div>
-        <NumChips nums={repeatNums} color="#f59e0b" />
+        <StaggerChips
+          nums={repeatNums}
+          visible={visibleRepeat}
+          color="#f59e0b"
+          matchedIdx={matchedIdx}
+        />
       </div>
 
       <div className="bg-[#0f0f1a] border border-[#2a2a40] rounded-lg p-4 font-mono text-sm leading-loose">
@@ -221,19 +301,41 @@ function PanelSeed() {
   );
 }
 
-function NumChips({ nums, color = "#a78bfa" }: { nums: number[]; color?: string }) {
+// stagger + 매칭 하이라이트 칩
+function StaggerChips({
+  nums,
+  visible,
+  color,
+  matchedIdx,
+}: {
+  nums: number[];
+  visible: number;
+  color: string;
+  matchedIdx?: Set<number>;
+}) {
   if (nums.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-2 mt-1">
-      {nums.map((n, i) => (
-        <div
-          key={i}
-          className="bg-[#2a2a3a] border border-[#3a3a50] rounded-md px-3 py-1 text-sm font-mono"
-          style={{ color }}
-        >
-          {n}
-        </div>
-      ))}
+      {nums.map((n, i) => {
+        const show = i < visible;
+        const matched = matchedIdx?.has(i);
+        return (
+          <div
+            key={i}
+            style={{
+              color: matched ? "#34d399" : color,
+              opacity: show ? 1 : 0,
+              transform: show ? "scale(1) translateY(0)" : "scale(0.6) translateY(6px)",
+              transition: "opacity 0.18s ease, transform 0.18s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease",
+              borderColor: matched ? "#34d39966" : "#3a3a50",
+              boxShadow: matched ? "0 0 8px #34d39944" : "none",
+            }}
+            className="bg-[#2a2a3a] border rounded-md px-3 py-1 text-sm font-mono"
+          >
+            {n} {matched && <span className="text-[10px]">✓</span>}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -304,8 +406,13 @@ function PanelDistribution() {
                   <span className="absolute top-0 text-[9px] text-[#666] font-mono">{c}</span>
                 )}
                 <div
-                  className="w-full bg-[#a78bfa] rounded-t transition-all duration-100"
-                  style={{ height: `${pct}%`, minHeight: c > 0 ? 2 : 0 }}
+                  className="w-full rounded-t"
+                  style={{
+                    height: `${pct}%`,
+                    minHeight: c > 0 ? 2 : 0,
+                    background: "#a78bfa",
+                    transition: "height 0.25s cubic-bezier(0.4,0,0.2,1)",
+                  }}
                 />
                 <span className="absolute bottom-[-22px] text-[10px] text-[#666] font-mono">
                   {i + 1}
@@ -335,8 +442,12 @@ function PanelDistribution() {
       <div>
         <div className="bg-[#2a2a3a] rounded h-2 overflow-hidden">
           <div
-            className="h-full rounded transition-all duration-300"
-            style={{ width: `${fairness}%`, background: fillColor }}
+            className="h-full rounded"
+            style={{
+              width: `${fairness}%`,
+              background: fillColor,
+              transition: "width 0.4s ease, background 0.4s ease",
+            }}
           />
         </div>
         <p className="text-xs text-[#aaa] mt-2">
@@ -376,20 +487,26 @@ function Btn({
   onClick,
   secondary,
   warn,
+  disabled,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
   secondary?: boolean;
   warn?: boolean;
+  disabled?: boolean;
 }) {
-  const base = "px-4 py-2 rounded-lg text-sm font-semibold transition-opacity hover:opacity-85 cursor-pointer border-none";
+  const base = "px-4 py-2 rounded-lg text-sm font-semibold transition-opacity cursor-pointer border-none";
   const style = warn
     ? "bg-[#f59e0b] text-[#0f0f13]"
     : secondary
     ? "bg-[#2a2a3a] text-[#ccc]"
     : "bg-[#a78bfa] text-[#0f0f13]";
   return (
-    <button className={`${base} ${style}`} onClick={onClick}>
+    <button
+      className={`${base} ${style} ${disabled ? "opacity-40 cursor-not-allowed" : "hover:opacity-85"}`}
+      onClick={onClick}
+      disabled={disabled}
+    >
       {children}
     </button>
   );
